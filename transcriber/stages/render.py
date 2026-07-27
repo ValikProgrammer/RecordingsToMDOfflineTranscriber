@@ -12,6 +12,21 @@ def format_timecode(seconds: float, use_hours: bool) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}" if use_hours else f"{m:02d}:{s:02d}"
 
 
+def to_obsidian_math(text: str) -> str:
+    """Normalize LaTeX math delimiters to the ones Obsidian (MathJax) renders.
+
+    Models emit inline math as ``\\(...\\)`` and display math as ``\\[...\\]``,
+    which Obsidian shows as raw text. Obsidian only renders ``$...$`` (inline)
+    and ``$$...$$`` (display). We ask the model to keep one consistent style in
+    the prompt, then normalize algorithmically here so the output always renders.
+    Safe on text that already uses ``$``: it only touches the backslash forms.
+    """
+    return (
+        text.replace("\\[", "$$").replace("\\]", "$$")
+        .replace("\\(", "$").replace("\\)", "$")
+    )
+
+
 def yaml_escape(value: str) -> str:
     return '"' + value.replace('"', '\\"') + '"'
 
@@ -82,13 +97,13 @@ def render_markdown(
 
     if doc.summary:
         parts.append("### Summary")
-        parts.append(doc.summary.text)
+        parts.append(to_obsidian_math(doc.summary.text))
         parts.append("")
 
         if doc.summary.topics:
             parts.append("**Topics:**")
             for t in doc.summary.topics:
-                parts.append(f"- [{format_timecode(t.ts, use_hours)}] {t.term}")
+                parts.append(f"- [{format_timecode(t.ts, use_hours)}] {to_obsidian_math(t.term)}")
             parts.append("")
 
         if doc.summary.hashtags:
@@ -101,12 +116,13 @@ def render_markdown(
             if doc.summary.key_topics:
                 parts.append("### Key Topics")
                 for kt in doc.summary.key_topics:
-                    parts.append(f"- **{kt.topic}** ({format_timecode(kt.ts, use_hours)}) — {kt.note}")
+                    note = to_obsidian_math(kt.note)
+                    parts.append(f"- **{to_obsidian_math(kt.topic)}** ({format_timecode(kt.ts, use_hours)}) — {note}")
                 parts.append("")
             if doc.summary.decisions:
                 parts.append("### Decisions")
                 for d in doc.summary.decisions:
-                    parts.append(f"- {d.text} ({format_timecode(d.ts, use_hours)})")
+                    parts.append(f"- {to_obsidian_math(d.text)} ({format_timecode(d.ts, use_hours)})")
                 parts.append("")
 
     parts.append("---")
@@ -114,8 +130,8 @@ def render_markdown(
     parts.append("### Transcript")
     if transcript_override is not None:
         # Pretty mode: the readable, LLM-rewritten transcript replaces the
-        # verbatim segment dump. It already carries its own [MM:SS] headings.
-        parts.append(transcript_override)
+        # verbatim segment dump. It already carries its own [HH:MM:SS] headings.
+        parts.append(to_obsidian_math(transcript_override))
     else:
         for seg in doc.segments:
             ts = format_timecode(seg.start, use_hours)

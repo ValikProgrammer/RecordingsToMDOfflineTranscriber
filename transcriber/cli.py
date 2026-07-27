@@ -35,7 +35,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pretty", dest="pretty", action="store_true")
     parser.add_argument("--llm-model", dest="llm_model", default=None)
     parser.add_argument("--llm-ctx", dest="llm_ctx", type=int, default=None,
-                        help="LLM context / chunk budget (also passed to Ollama as num_ctx)")
+                        help="transcript chunk budget (map-reduce splits above ~llm_ctx*3 chars)")
+    parser.add_argument("--num-ctx", dest="num_ctx", type=int, default=None,
+                        help="Ollama context window; unset = model default (cap qwen3.6 with e.g. 40000)")
     parser.add_argument("--language", dest="language", default=None)
     parser.add_argument("--enroll", dest="enroll", default=None, metavar="NAME")
     parser.add_argument("--enroll-raw", dest="enroll_raw", default=None, metavar="PATH|NAME")
@@ -88,6 +90,8 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         cfg.llm_model = args.llm_model
     if args.llm_ctx is not None:
         cfg.llm_ctx = args.llm_ctx
+    if args.num_ctx is not None:
+        cfg.num_ctx = args.num_ctx
     if args.jobs is not None:
         cfg.jobs = args.jobs
     if args.diarize_device is not None:

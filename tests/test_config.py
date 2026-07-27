@@ -24,7 +24,7 @@ obsidian_frontmatter = false
     assert cfg.diarize_device == "cpu"
     assert cfg.obsidian_frontmatter is False
     # untouched keys keep their defaults
-    assert cfg.llm_model == "qwen2.5:14b"
+    assert cfg.llm_model == "qwen2.5:32b"
 
 
 def test_load_explicit_path_missing_file_falls_back_to_defaults(tmp_path):

@@ -16,7 +16,7 @@ _SIMPLE_KEYS = (
     "input_folder", "out_folder", "systems_folder", "logs_folder",
     "asr_model", "asr_backend", "asr_language", "asr_prompt_extra", "asr_prompt_file", "asr_artifact_denylist_extra",
     "lang_detect_min_prob",
-    "llm_model", "llm_ctx", "diarize_device",
+    "llm_model", "llm_ctx", "num_ctx", "diarize_device",
     "mono_threshold", "min_speaker_share", "voiceprint_enabled", "voiceprint_threshold",
     "jobs", "stage_a_lookahead", "obsidian_frontmatter", "wikilink_speakers",
     "progress_default_rtf",
@@ -51,8 +51,13 @@ class Config:
     asr_prompt_extra: str = ""
     asr_prompt_file: str = ""  # path to a (git-ignored) glossary file, one term per line; merged into asr_prompt_extra
     asr_artifact_denylist_extra: list[str] = field(default_factory=list)
-    llm_model: str = "qwen2.5:14b"
+    llm_model: str = "qwen2.5:32b"
     llm_ctx: int = 8192
+    # Ollama context window (num_ctx). 0 = leave the model's own default (qwen2.5=32k,
+    # qwen3.6=256k). Set explicitly (e.g. 40000) to cap a long-context model. Kept
+    # separate from llm_ctx (the chunk budget) on purpose: coupling them shrinks the
+    # window below what the pretty rewrite needs (output ≈ input) and truncates it.
+    num_ctx: int = 0
     diarize_device: str = "mps"
     mono_threshold: float = 0.92
     min_speaker_share: float = 0.02

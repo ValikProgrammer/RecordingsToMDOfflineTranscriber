@@ -9,8 +9,9 @@ lang_detect_min_prob = 0.6     # when auto: per-window confidence floor (drops n
 asr_prompt_extra = ""          # inline extra terms/names for the ASR glossary prompt, e.g. "ФизТех, Иван Богодаров"
 asr_prompt_file  = ""          # path to a git-ignored glossary file (one term per line), merged into asr_prompt_extra
 asr_artifact_denylist_extra = []   # extra hallucination phrases to strip, e.g. ["реклама казино"]
-llm_model    = "qwen2.5:14b"
-llm_ctx      = 8192            # if the transcript is longer, map-reduce the summary
+llm_model    = "qwen2.5:32b"   # qwen2.5:14b (faster) | qwen2.5:32b (better quality) | qwen3.6:27b (best, cap num_ctx)
+llm_ctx      = 8192            # transcript chunk budget: map-reduce splits above ~llm_ctx*3 chars
+num_ctx      = 0               # Ollama context window; 0 = model default (32k/256k). Set e.g. 40000 to cap qwen3.6
 diarize_device = "mps"         # mps | cpu
 mono_threshold = 0.92          # dominant speaker's share of speech time above which it's treated as a monologue
 min_speaker_share = 0.02       # speakers below this share of total speech are folded into the nearest (0 = off)

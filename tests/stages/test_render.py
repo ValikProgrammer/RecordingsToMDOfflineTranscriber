@@ -7,7 +7,12 @@ from transcriber.models import (
     Summary,
     TopicRef,
 )
-from transcriber.stages.render import format_timecode, render_markdown, yaml_escape
+from transcriber.stages.render import (
+    format_timecode,
+    render_markdown,
+    to_obsidian_math,
+    yaml_escape,
+)
 
 
 def _base_doc(**overrides) -> RawDoc:
@@ -43,6 +48,28 @@ def _base_doc(**overrides) -> RawDoc:
 def test_format_timecode_mmss_and_hhmmss():
     assert format_timecode(75, use_hours=False) == "01:15"
     assert format_timecode(3675, use_hours=True) == "01:01:15"
+
+
+def test_to_obsidian_math_converts_delimiters():
+    assert to_obsidian_math(r"add \(\frac{1}{2}\).") == r"add $\frac{1}{2}$."
+    assert to_obsidian_math(r"block \[x^2\] end") == r"block $$x^2$$ end"
+
+
+def test_to_obsidian_math_leaves_plain_and_dollar_text_untouched():
+    assert to_obsidian_math("no math here") == "no math here"
+    assert to_obsidian_math(r"already $x$ inline") == r"already $x$ inline"
+
+
+def test_render_normalizes_math_in_summary_and_override():
+    doc = _base_doc()
+    doc.summary.text = r"We sample \(\sigma^2\) from the distribution."
+    md = render_markdown(
+        doc, "2026-07-12", "T",
+        transcript_override=r"[00:00] second derivative gives \(\frac{1}{2}\)",
+    )
+    assert r"We sample $\sigma^2$ from the distribution." in md
+    assert r"[00:00] second derivative gives $\frac{1}{2}$" in md
+    assert "\\(" not in md and "\\[" not in md
 
 
 def test_yaml_escape_doubles_inner_quotes():
