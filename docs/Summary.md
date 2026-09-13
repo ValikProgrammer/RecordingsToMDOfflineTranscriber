@@ -71,7 +71,7 @@ even if the raw already contains a summary object.
 | `--resummarize` | re-summarize all raw docs (alias of `--summary --force`) |
 | `--rerender` | re-render `.md` from raw, no summarization |
 | `--llm-model` | override the Ollama model |
-| `--only` | restrict to raw docs whose filename stem matches |
+| `--only` | restrict to raw docs matching — case-insensitive substring of the content hash or the source filename, extension optional |
 
 ## Length tiers
 

@@ -126,6 +126,30 @@ def test_normalize_title_from_name_empty_falls_back():
     assert naming.normalize_title_from_name("___") == "Recording"
 
 
+@pytest.mark.parametrize(
+    "stem,expected",
+    [
+        # iOS voice memos: timestamp, a zero-width space, then what the user typed
+        ("Dec 27, 13.26\u200b мама парит мозги", "мама парит мозги"),
+        ("Feb 14, 14.11\u200b скамер", "скамер"),
+        ("Sep 13, 14.26\u200b Матвей, Егор ФПМ - ничего особо", "Матвей, Егор ФПМ - ничего особо"),
+        ("May 7, 17.21_ С аришкой разговаривали", "С аришкой разговаривали"),
+        ("Nov 26 Родители,JB,мидтерм, TE", "Родители,JB,мидтерм, TE"),  # no time part
+        ("Dec 6, 2024 планёрка", "планёрка"),  # explicit year
+        ("2026-07-20 10.15 стендап", "стендап"),
+        # nothing but a timestamp -> caller falls back to an LLM title
+        ("Oct 17, 21.27\u200b", ""),
+        ("Dec 11, 11.57\u200b(2)", ""),
+        ("2026-07-20", ""),
+        # no leading timestamp -> untouched
+        ("team call with Jamie", "team call with Jamie"),
+        ("May 2024 planning", "May 2024 planning"),  # 4-digit year is not a day
+    ],
+)
+def test_strip_device_prefix(stem, expected):
+    assert naming.strip_device_prefix(stem) == expected
+
+
 def test_default_title_for_date():
     assert naming.default_title_for_date(date(2026, 7, 12)) == "Recording 2026-07-12"
 

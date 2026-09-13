@@ -76,10 +76,27 @@ def _with_stage(stages: dict[str, StageState], name: str, status: str, reason: s
     return updated
 
 
+def match_needle(query: str) -> str:
+    """Normalize an `--only` / `--enroll-raw` query into a case-folded substring.
+
+    A trailing audio extension is dropped so `--only call.m4a` and `--only call`
+    behave the same, and so matching against stems can't let a bare `--only a`
+    hit every `.m4a` in the folder."""
+    from .stages.ingest import AUDIO_EXTENSIONS
+
+    stripped = query.strip()
+    if Path(stripped).suffix.lower() in AUDIO_EXTENSIONS:
+        stripped = Path(stripped).stem
+    return stripped.lower()
+
+
 def filter_tasks(tasks: list[FileTask], only: str | None, skip: list[str] | None) -> list[FileTask]:
     result = [t for t in tasks if t.status != "skip"]
     if only:
-        result = [t for t in result if t.path.stem == only or t.path.name == only]
+        # Case-insensitive substring of the stem, same as `resolve_raw_by_query`
+        # uses for --summary/--rerender, so `--only` means one thing across every mode.
+        needle = match_needle(only)
+        result = [t for t in result if needle in t.path.stem.lower()]
     if skip:
         skip_set = set(skip)
         result = [t for t in result if t.path.name not in skip_set and t.path.stem not in skip_set]
@@ -89,10 +106,16 @@ def filter_tasks(tasks: list[FileTask], only: str | None, skip: list[str] | None
 def resolve_title_and_date(source_name: str, source_path: Path, doc: RawDoc) -> tuple[str, "date"]:
     stem = Path(source_name).stem
     day = naming.resolve_date(stem, source_path)
-    if naming.is_technical_name(stem):
-        title = doc.summary.title if (doc.summary and doc.summary.title) else naming.default_title_for_date(day)
+    # A device auto-name may still carry a human description after the timestamp
+    # ("Dec 27, 13.26 мама парит мозги"); that description is the title, and the
+    # timestamp is dropped rather than eating the whole word budget.
+    described = "" if naming.is_technical_name(stem) else naming.strip_device_prefix(stem)
+    if described:
+        title = naming.normalize_title_from_name(described, naming.SOURCE_TITLE_MAX_WORDS)
+    elif doc.summary and doc.summary.title:
+        title = doc.summary.title
     else:
-        title = naming.normalize_title_from_name(stem)
+        title = naming.default_title_for_date(day)
     return title, day
 
 
@@ -155,18 +178,19 @@ def resolve_raw_by_query(systems_folder: Path, query: str) -> list[Path]:
 
     A direct path to an existing file wins. Otherwise treat `query` as a
     case-insensitive substring and match raw docs by filename stem (the content
-    hash) or by their `source_name`."""
+    hash) or by their `source_name`. The audio extension is excluded from the
+    match so a query like `a` can't hit every `.m4a`."""
     direct = Path(query)
     if direct.is_file():
         return [direct]
-    needle = query.lower()
+    needle = match_needle(query)
     matches: list[Path] = []
     for p in list_raw_files(systems_folder):
         if needle in p.stem.lower():
             matches.append(p)
             continue
         try:
-            if needle in load_raw_doc(p).source_name.lower():
+            if needle in Path(load_raw_doc(p).source_name).stem.lower():
                 matches.append(p)
         except (OSError, ValueError, KeyError):  # skip unreadable/corrupt raw
             continue
@@ -420,6 +444,10 @@ class Pipeline:
                         asr, content_hash=task.content_hash, source_name=task.source_name,
                         source_path=str(task.path), duration_sec=ctx.duration,
                     )
+                    # build_text_doc leaves num_speakers at 0 ("not diarized"), but the
+                    # pre-check positively found one voice — so the doc renders
+                    # "Speakers: 1", matching what merge reports for a monologue.
+                    doc.num_speakers = 1
                     ctx.diarize_skip_reason = "mono"
                 else:
                     if mono is None:
@@ -578,16 +606,19 @@ class Pipeline:
         stages = dict(existing.stages) if existing else default_stages()
         raw_path = Path(self.cfg.systems_folder) / "raw" / f"{hash_hex(task.content_hash)}.json"
 
-        def _finish_skip(reason: str, message: str) -> None:
+        def _finish_skip(
+            reason: str, message: str, *, num_speakers: int | None = None, out_path: str | None = None
+        ) -> None:
             nonlocal stages
             stages = _with_stage(stages, "diarize", "skipped", reason=reason)
             log.info(message)
+            final_out = out_path or (existing.out_path if existing else None)
             self.manifest.upsert(
                 ManifestEntry(
                     content_hash=task.content_hash,
                     source_name=task.source_name,
                     status="done",
-                    out_path=existing.out_path if existing else None,
+                    out_path=final_out,
                     raw_path=str(raw_path) if raw_path.exists() else (existing.raw_path if existing else None),
                     log_path=str(log_path),
                     elapsed_sec=time.monotonic() - started,
@@ -595,11 +626,11 @@ class Pipeline:
                     updated_at=utcnow_iso(),
                     stages=stages,
                     language=existing.language if existing else None,
-                    num_speakers=existing.num_speakers if existing else None,
+                    num_speakers=num_speakers if num_speakers is not None else (existing.num_speakers if existing else None),
                     duration_sec=existing.duration_sec if existing else None,
                 )
             )
-            self.reporter.file_done(task.content_hash, time.monotonic() - started, existing.out_path if existing else "")
+            self.reporter.file_done(task.content_hash, time.monotonic() - started, final_out or "")
 
         try:
             text_done = existing is not None and stage_status(existing, "text") == "done"
@@ -617,7 +648,19 @@ class Pipeline:
                 wav_path, duration, self.diarize, self.cfg.diarize_device, log,
             )
             if mono is True:
-                _finish_skip("mono", "mono-precheck: monologue — skipping full diarize")
+                # Skipping pyannote still settles the speaker count — one voice. Record
+                # it and re-render, otherwise the note keeps the "Speakers: 0" it got
+                # from the earlier text-only pass.
+                doc.num_speakers = 1
+                doc.is_monologue = True
+                self.reporter.stage(task.content_hash, "RENDER", "rendering")
+                out_path, _, pretty_written = self._write_outputs(doc, task, opts, log)
+                if pretty_written:
+                    stages = _with_stage(stages, "pretty", "done")
+                _finish_skip(
+                    "mono", "mono-precheck: monologue — skipping full diarize",
+                    num_speakers=1, out_path=str(out_path),
+                )
                 return
             if mono is None:
                 log.info("mono-precheck: inconclusive — running full diarize")
@@ -669,7 +712,13 @@ class Pipeline:
         tmp_root = Path(tempfile.mkdtemp(prefix="transcriber-diarize-"))
         total = len(tasks)
         try:
-            with ThreadPoolExecutor(max_workers=jobs) as pool:
+            # Each file runs pyannote (GPU/MPS) in the mono pre-check and the full
+            # diarize. pyannote/torch on MPS is not safe to run from multiple
+            # threads at once — concurrent calls hang (observed: pre-check never
+            # returns). run_all keeps the GPU stage on a single dedicated worker;
+            # the post-pass must serialize it too, so we ignore `jobs` here and use
+            # one worker. ffmpeg/merge/render are cheap next to diarize anyway.
+            with ThreadPoolExecutor(max_workers=1) as pool:
                 list(
                     pool.map(
                         lambda it: self.process_diarize_one(it[1], opts, it[0], total, tmp_root),

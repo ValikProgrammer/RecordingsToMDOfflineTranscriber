@@ -67,10 +67,12 @@ def test_cmd_dry_run_empty_folder_prints_message(tmp_path, capsys):
     assert "No supported audio files found" in capsys.readouterr().out
 
 
-def test_cmd_run_full_mode_fails_gracefully_when_a_dependency_is_unavailable(tmp_path, monkeypatch):
+def test_cmd_run_full_mode_fails_gracefully_when_a_dependency_is_unavailable(tmp_path, monkeypatch, metal_device):
     # Whichever heavy dependency is missing (mlx-whisper if setup_mac.sh hasn't
     # run yet, or HF_TOKEN if pyannote's gated model isn't authorized), the run
     # must mark the file failed with a real error instead of crashing.
+    # Needs `metal_device`: this is the one test that imports the real mlx-whisper,
+    # which aborts the process outright when there's no GPU to compile against.
     monkeypatch.delenv("HF_TOKEN", raising=False)
     cfg = _cfg(tmp_path)
     _make_m4a(Path(cfg.input_folder) / "test.m4a")
@@ -86,12 +88,12 @@ def test_cmd_run_full_mode_fails_gracefully_when_a_dependency_is_unavailable(tmp
     assert entries[0].error
 
 
-def _write_raw(cfg, content_hash, summary):
+def _write_raw(cfg, content_hash, summary, source_name=None):
     from transcriber.models import AsrInfo, RawDoc, Segment
     from transcriber.pipeline import atomic_write_json, hash_hex
 
     doc = RawDoc(
-        schema=1, content_hash=content_hash, source_name=f"{content_hash}.m4a", source_path="x",
+        schema=1, content_hash=content_hash, source_name=source_name or f"{content_hash}.m4a", source_path="x",
         language="ru", duration_sec=1.0, num_speakers=1, is_monologue=True,
         asr=AsrInfo("mlx", "large-v3", False), created_at="2026-01-01T00:00:00Z",
         segments=[Segment(0.0, 1.0, None, "hi")], summary=summary,
@@ -133,7 +135,40 @@ def test_cmd_run_summary_skips_already_summarized_unless_forced(tmp_path, monkey
     assert len(captured["paths"]) == 2
 
 
-def test_cmd_warmup_reports_a_clear_error_when_a_dependency_is_unavailable(tmp_path, capsys, monkeypatch):
+def test_cmd_run_summary_only_matches_source_name(tmp_path, monkeypatch):
+    # Raw files are named by content hash, so --only must match the source_name
+    # (the audio filename the user knows), not the hash stem on disk.
+    from transcriber.models import ManifestEntry, StageState, default_stages
+    from transcriber.pipeline import utcnow_iso
+
+    cfg = _cfg(tmp_path)
+    _write_raw(cfg, "blake2b:aaa", None, source_name="ML_Seminar1.m4a")
+    _write_raw(cfg, "blake2b:bbb", None, source_name="Other_Talk.m4a")
+
+    manifest = Manifest(Path(cfg.systems_folder) / "manifest.json")
+    for ch, name in (("blake2b:aaa", "ML_Seminar1.m4a"), ("blake2b:bbb", "Other_Talk.m4a")):
+        stages = default_stages()
+        stages["text"] = StageState(status="done", updated_at=utcnow_iso())
+        manifest.upsert(ManifestEntry(
+            content_hash=ch, source_name=name, status="done",
+            stages=stages, updated_at=utcnow_iso(),
+        ))
+
+    captured = {}
+    monkeypatch.setattr(
+        "transcriber.__main__.Pipeline.run_existing",
+        lambda self, raw_paths, opts, jobs: captured.__setitem__("paths", list(raw_paths)),
+    )
+    log = setup_run_logger(Path(cfg.logs_folder))
+
+    cmd_run(cfg, parse_args(["--summary", "--only", "ML_Seminar1.m4a"]), log)
+    assert len(captured["paths"]) == 1
+    assert "aaa" in captured["paths"][0].stem  # the ML_Seminar1 raw, matched by source_name
+
+
+def test_cmd_warmup_reports_a_clear_error_when_a_dependency_is_unavailable(tmp_path, capsys, monkeypatch, metal_device):
+    # `metal_device`: cmd_warmup imports the real mlx-whisper, which aborts the
+    # process when there's no GPU (see conftest).
     monkeypatch.delenv("HF_TOKEN", raising=False)
     cfg = _cfg(tmp_path)
     log = setup_run_logger(Path(cfg.logs_folder))

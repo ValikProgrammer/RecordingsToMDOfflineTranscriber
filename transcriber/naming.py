@@ -136,6 +136,42 @@ def resolve_date(stem: str, path: Path, creation_time=_UNSET) -> date:
 
 # --- §8.3 Title -----------------------------------------------------------
 
+# Invisible characters iOS leaves in voice-memo names ("Dec 27, 13.26<ZWSP> мама").
+_ZERO_WIDTH = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
+
+# A device timestamp at the START of a recording's name: "Dec 27, 13.26",
+# "Nov 26", "Dec 6, 2024", "2026-07-20 10.15", with an optional "(2)" duplicate
+# marker. Anything after it is what a human typed, and that is the only part
+# worth putting in a title — the timestamp is already carried by the date.
+_DEVICE_PREFIX_RE = re.compile(
+    r"""^\s*
+    (?: (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?!\d)  # Dec 27
+      | \d{4}[-.]\d{2}[-.]\d{2}                                                       # 2026-07-20
+      | \d{2}-\d{2}-\d{4}                                                             # 20-07-2026
+    )
+    (?: ,?\s* \d{4}(?!\d) )?             # optional year: "Dec 6, 2024"
+    (?: ,?\s* \d{1,2}[.:]\d{2}(?!\d) )?  # optional time: ", 13.26" / " 10:15"
+    (?: \s* \( \d+ \) )?             # duplicate marker: "(2)"
+    [\s,._\-–—]*
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+# Word budget for the human-typed part of a filename. Wider than the old blanket
+# 4, which used to spend its whole budget on the timestamp; `sanitize_filename_
+# component` still caps the result at 60 chars.
+SOURCE_TITLE_MAX_WORDS = 8
+
+
+def strip_device_prefix(stem: str) -> str:
+    """The description a user typed after a device timestamp, if any.
+
+    "Dec 27, 13.26 мама парит мозги" -> "мама парит мозги". Returns "" when the
+    name is nothing but a timestamp, so the caller can fall back to an LLM title
+    instead of naming the note after a date it already records separately."""
+    return _DEVICE_PREFIX_RE.sub("", _ZERO_WIDTH.sub("", stem), count=1).strip()
+
+
 _SEPARATORS = re.compile(r"[_\-.]+")
 
 

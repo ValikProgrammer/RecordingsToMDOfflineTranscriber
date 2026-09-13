@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from transcriber import trim
 
 
@@ -39,6 +41,25 @@ def test_keep_ranges_is_complement_of_cuts():
 
 def test_keep_ranges_no_cuts_keeps_whole():
     assert trim.keep_ranges([], duration=50.0) == [(0.0, 50.0)]
+
+
+def test_kept_duration_equals_duration_minus_total_cut():
+    # The contract a user checks against the trimmed file: the output is exactly
+    # total_cut_sec shorter than the source. Real numbers from "Feb 9, 00.30.m4a".
+    silences = [(7.459, 48.955), (135.677, 306.552), (345.91, 493.931)]
+    duration = 503.913
+    plan = trim.plan_file(silences, duration, min_gap_sec=20.0, min_total_sec=60.0)
+    kept = sum(e - s for s, e in trim.keep_ranges(plan["cuts"], duration))
+    assert plan["total_cut_sec"] == pytest.approx(360.392)
+    assert kept == pytest.approx(duration - plan["total_cut_sec"])
+
+
+def test_kept_duration_holds_when_cuts_are_unsorted():
+    # The plan is hand-editable, so cuts can come back out of order.
+    duration = 1000.0
+    cuts = [[500.0, 600.0], [0.0, 100.0], [800.0, 850.0]]
+    kept = sum(e - s for s, e in trim.keep_ranges(cuts, duration))
+    assert kept == pytest.approx(duration - 250.0)
 
 
 def test_aselect_expr_builds_between_union():

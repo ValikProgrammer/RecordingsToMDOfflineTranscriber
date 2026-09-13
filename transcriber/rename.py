@@ -271,9 +271,10 @@ def rewrite_title(
     return text
 
 
-def _rename_audio(entry: dict, audio_folder: Path, log) -> str | None:
-    """Rename the source audio to entry['new_audio_name']; return the final name
-    (may be collision-suffixed), or None if there's nothing to do / it's missing."""
+def _rename_audio(entry: dict, audio_folder: Path, md_name: str, log) -> str | None:
+    """Rename the source audio to match `md_name` (the name the .md actually got);
+    return the final audio name (may be collision-suffixed), or None if there's
+    nothing to do / it's missing."""
     src_name = entry.get("source_file")
     new_audio_name = entry.get("new_audio_name")
     if not src_name or not new_audio_name:
@@ -282,6 +283,10 @@ def _rename_audio(entry: dict, audio_folder: Path, log) -> str | None:
     if not src.exists():
         log(f"  audio not found, skipped: {src_name}")
         return None
+    if md_name != entry.get("new_name"):
+        # The .md hit a collision and was suffixed; the audio follows it so the
+        # recording and its note keep matching names.
+        new_audio_name = _audio_name_for(md_name, src_name)
     dst = naming.resolve_collision(audio_folder, new_audio_name)
     os.replace(src, dst)
     log(f"  audio: {src_name} -> {dst.name}")
@@ -303,15 +308,17 @@ def apply_entry(
         log(f"skip {entry['file']}: not found in {folder}")
         return None
 
-    # Rename audio first so the md's `Source file:` can point at the final name.
-    new_audio = _rename_audio(entry, audio_folder, log)
+    # Reserve the .md's final path first — a collision suffixes it and the audio
+    # has to follow that name. Then rename the audio, so the md's `Source file:`
+    # can be rewritten to whatever the audio actually ended up as.
+    dst = naming.resolve_collision(folder, new_name)  # reserves the path atomically
+    new_audio = _rename_audio(entry, audio_folder, dst.name, log)
 
     old.write_text(
         rewrite_title(old.read_text(encoding="utf-8"), new_title, has_frontmatter=True,
                       new_source_file=new_audio),
         encoding="utf-8",
     )
-    dst = naming.resolve_collision(folder, new_name)  # reserves the path atomically
     os.replace(old, dst)
     log(f"{entry['file']} -> {dst.name}")
 
@@ -367,11 +374,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="transcriber.rename", description="LLM-driven rename pass over generated .md docs"
     )
-    parser.add_argument("--folder", default=DEFAULT_FOLDER, help="folder of generated .md docs")
+    parser.add_argument("--folder", "--out", dest="folder", default=None,
+                        help="folder of generated .md docs (defaults to config out_folder)")
     parser.add_argument("--plan", default=DEFAULT_PLAN)
     parser.add_argument("--pretty-subdir", dest="pretty_subdir", default=DEFAULT_PRETTY_SUBDIR)
     parser.add_argument("--audio-folder", dest="audio_folder", default=None,
                         help="source audio folder (defaults to config input_folder)")
+    parser.add_argument("--systems-folder", dest="systems_folder", default=None,
+                        help="folder holding manifest.json (defaults to config systems_folder)")
     parser.add_argument("--no-manifest", dest="no_manifest", action="store_true",
                         help="do not update systems/manifest.json on --apply")
     parser.add_argument("--batch-size", dest="batch_size", type=int, default=DEFAULT_BATCH_SIZE)
@@ -385,9 +395,11 @@ def main(argv: list[str] | None = None) -> int:
 
     log = logging.getLogger("rename")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    folder = Path(args.folder)
     plan_path = Path(args.plan)
     cfg = load_config(args.config)
+    # Every folder falls back to the config, same as `python -m transcriber`, so a
+    # run against a non-default out/systems tree doesn't need a throwaway config.
+    folder = Path(args.folder or cfg.out_folder or DEFAULT_FOLDER)
     model = args.model or cfg.llm_model
 
     if args.classify:
@@ -416,7 +428,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     audio_folder = Path(args.audio_folder or cfg.input_folder)
-    manifest_path = None if args.no_manifest else Path(cfg.systems_folder) / "manifest.json"
+    systems_folder = Path(args.systems_folder or cfg.systems_folder)
+    manifest_path = None if args.no_manifest else systems_folder / "manifest.json"
     applied = apply_plan(plan, folder, args.pretty_subdir, audio_folder, manifest_path)
     print(f"Applied {applied} rename(s) in {folder}")
     return 0

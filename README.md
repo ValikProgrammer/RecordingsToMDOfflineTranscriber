@@ -67,7 +67,7 @@ python -m transcriber --retry-failed
 | `--config` | path to `config.toml` |
 | `--backend mlx\|faster-whisper` | ASR backend (default `mlx`, Metal/GPU) |
 | `--beam N` | beam size for `faster-whisper` (default 5) |
-| `--only NAME` | process a single file |
+| `--only NAME` | restrict to files matching `NAME` — case-insensitive substring of the filename, extension optional (same in every mode) |
 | `--skip NAME...` / `--exclude` | skip the given files |
 | `--transcribe` / `--text` | transcript only |
 | `--summary` | summary only, from existing raw JSON |

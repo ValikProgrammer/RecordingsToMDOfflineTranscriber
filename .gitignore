@@ -24,3 +24,5 @@ config.toml
 night_run/
 cmp/
 Recordings_copy/
+.junie/
+globaltest_run/

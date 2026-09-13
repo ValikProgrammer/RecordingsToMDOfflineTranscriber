@@ -171,9 +171,12 @@ def cmd_run(cfg: Config, args, log) -> int:
             else:
                 pipeline.run_all(tasks, opts, jobs=cfg.jobs)
         else:  # summary | resummarize | rerender
-            raw_paths = list_raw_files(Path(cfg.systems_folder))
+            # Raw files are named by content hash, so --only must match against the
+            # source_name (matched by resolve_raw_by_query), not the hash stem on disk.
             if opts.only:
-                raw_paths = [p for p in raw_paths if opts.only in p.stem]
+                raw_paths = resolve_raw_by_query(Path(cfg.systems_folder), opts.only)
+            else:
+                raw_paths = list_raw_files(Path(cfg.systems_folder))
             if mode == "summary" and not opts.force:
                 before = len(raw_paths)
                 raw_paths = filter_need_stage(manifest, raw_paths, "summary", force=False)

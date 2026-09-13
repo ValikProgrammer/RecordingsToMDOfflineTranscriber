@@ -94,6 +94,25 @@ def test_filter_tasks_only_matches_stem_or_name():
     assert [t.source_name for t in result] == ["a.m4a"]
 
 
+def test_filter_tasks_only_is_case_insensitive_substring():
+    # Same semantics as --only in --summary/--rerender (resolve_raw_by_query), so
+    # a partial name like "ML_seminar" works in every mode.
+    tasks = [
+        _task(name="2025-02-14 — ML_seminar part 1.m4a", content_hash="blake2b:a"),
+        _task(name="2025-02-15 — ml_SEMINAR part 2.m4a", content_hash="blake2b:b"),
+        _task(name="2025-02-16 — standup.m4a", content_hash="blake2b:c"),
+    ]
+    result = filter_tasks(tasks, only="ml_seminar", skip=None)
+    assert len(result) == 2
+    assert all("eminar" in t.source_name.lower() for t in result)
+
+
+def test_filter_tasks_only_accepts_a_full_filename():
+    # Passing the whole filename, extension and all, still works.
+    tasks = [_task(name="a.m4a", content_hash="blake2b:a"), _task(name="b.m4a", content_hash="blake2b:b")]
+    assert [t.source_name for t in filter_tasks(tasks, only="a.m4a", skip=None)] == ["a.m4a"]
+
+
 def test_filter_tasks_skip_excludes_by_name():
     tasks = [_task(name="a.m4a", content_hash="blake2b:a"), _task(name="b.m4a", content_hash="blake2b:b")]
     result = filter_tasks(tasks, only=None, skip=["a.m4a"])
@@ -112,6 +131,36 @@ def test_resolve_title_meaningful_name_ignores_llm_title(tmp_path):
     )
     title, day = resolve_title_and_date(path.name, path, doc)
     assert title == "Team call"
+
+
+def test_resolve_title_keeps_description_after_device_timestamp(tmp_path):
+    # The timestamp used to eat the whole word budget and the description was lost.
+    from transcriber.models import Summary
+
+    path = tmp_path / "Dec 27, 13.26\u200b мама парит мозги.m4a"
+    path.write_bytes(b"x")
+    doc = RawDoc(
+        schema=1, content_hash="h", source_name=path.name, source_path=str(path),
+        language="ru", duration_sec=1.0, num_speakers=1, is_monologue=True,
+        asr=None, created_at="", summary=Summary(title="Title from LLM", text="s"),
+    )
+    title, _ = resolve_title_and_date(path.name, path, doc)
+    assert title == "Мама парит мозги"
+
+
+def test_resolve_title_bare_device_timestamp_uses_llm_title(tmp_path):
+    # Nothing but a timestamp -> the LLM title wins, never "Dec 11, 11 57".
+    from transcriber.models import Summary
+
+    path = tmp_path / "Dec 11, 11.57\u200b(2).m4a"
+    path.write_bytes(b"x")
+    doc = RawDoc(
+        schema=1, content_hash="h", source_name=path.name, source_path=str(path),
+        language="ru", duration_sec=1.0, num_speakers=1, is_monologue=True,
+        asr=None, created_at="", summary=Summary(title="Title from LLM", text="s"),
+    )
+    title, _ = resolve_title_and_date(path.name, path, doc)
+    assert title == "Title from LLM"
 
 
 def test_resolve_title_technical_name_uses_llm_title(tmp_path):
@@ -301,6 +350,37 @@ def test_run_all_mono_precheck_skips_full_diarize(tmp_path, monkeypatch):
     assert entry.stages["diarize"].status == "skipped"
     assert entry.stages["diarize"].reason == "mono"
     assert calls["diarize"] == 0  # precheck short-circuited; full diarize never called
+
+
+def test_run_all_mono_precheck_reports_one_speaker(tmp_path, monkeypatch):
+    # The pre-check positively found a single voice, so the note must say
+    # "Speakers: 1" — not the 0 that build_text_doc uses for "never diarized".
+    monkeypatch.setattr(
+        "transcriber.pipeline.mono_precheck.is_likely_monologue",
+        lambda *a, **k: True,
+    )
+    cfg, manifest, pipeline = _make_pipeline(tmp_path, diarize=lambda *a, **k: _fake_diar_mono())
+    task = _task(path=tmp_path / "memo.m4a")
+    task.path.write_bytes(b"fake audio")
+
+    pipeline.run_all([task], RunOptions(mode="full", want_diarize=True), jobs=1)
+
+    entry = manifest.get(task.content_hash)
+    assert entry.num_speakers == 1
+    doc = RawDoc.from_dict(json.loads(Path(entry.raw_path).read_text(encoding="utf-8")))
+    assert doc.num_speakers == 1
+    assert "Speakers: 1" in Path(entry.out_path).read_text(encoding="utf-8")
+
+
+def test_run_all_text_mode_leaves_speaker_count_unknown(tmp_path):
+    # Plain --text never looks for speakers, so 0 ("not diarized") is correct there.
+    cfg, manifest, pipeline = _make_pipeline(tmp_path)
+    task = _task(path=tmp_path / "memo.m4a")
+    task.path.write_bytes(b"fake audio")
+
+    pipeline.run_all([task], RunOptions(mode="text"), jobs=1)
+
+    assert manifest.get(task.content_hash).num_speakers == 0
 
 
 def test_run_all_stage_a_failure_marks_failed_and_does_not_crash_others(tmp_path):
@@ -828,3 +908,56 @@ def test_diarize_pass_mono_skips_full_pyannote(tmp_path, monkeypatch):
     assert entry.stages["diarize"].status == "skipped"
     assert entry.stages["diarize"].reason == "mono"
     assert calls["n"] == 0
+
+
+def test_diarize_pass_mono_rerenders_note_with_one_speaker(tmp_path, monkeypatch):
+    # Skipping pyannote still answers "how many voices": one. The note must stop
+    # showing the "Speakers: 0" left over from the text-only pass.
+    monkeypatch.setattr(
+        "transcriber.pipeline.mono_precheck.is_likely_monologue",
+        lambda *a, **k: True,
+    )
+    cfg, manifest, pipeline = _make_pipeline(tmp_path, diarize=lambda *a, **k: _fake_diar_mono())
+    task = _seed_text_raw(tmp_path, cfg, manifest, content_hash="blake2b:mono")
+
+    pipeline.run_diarize_pass([task], RunOptions(mode="diarize", want_diarize=True), jobs=1)
+
+    entry = manifest.get(task.content_hash)
+    assert entry.num_speakers == 1
+    doc = RawDoc.from_dict(json.loads(Path(entry.raw_path).read_text(encoding="utf-8")))
+    assert doc.num_speakers == 1
+    assert doc.is_monologue is True
+    assert "Speakers: 1" in Path(entry.out_path).read_text(encoding="utf-8")
+
+
+def test_diarize_pass_never_runs_pyannote_concurrently(tmp_path, monkeypatch):
+    # pyannote/torch on MPS is not safe to run from multiple threads at once —
+    # concurrent calls hang. run_all serializes the GPU stage to a single worker;
+    # the post-pass must do the same even when jobs > 1.
+    monkeypatch.setattr(
+        "transcriber.pipeline.mono_precheck.is_likely_monologue",
+        lambda *a, **k: False,
+    )
+    concurrent = {"count": 0, "max": 0}
+    lock = threading.Lock()
+
+    def tracking_diarize(wav, device, s, mn, mx, log):
+        with lock:
+            concurrent["count"] += 1
+            concurrent["max"] = max(concurrent["max"], concurrent["count"])
+        time.sleep(0.05)
+        with lock:
+            concurrent["count"] -= 1
+        return _fake_diar()
+
+    cfg, manifest, pipeline = _make_pipeline(tmp_path, diarize=tracking_diarize)
+    tasks = [
+        _seed_text_raw(tmp_path, cfg, manifest, name=f"d{i}.m4a", content_hash=f"blake2b:d{i}")
+        for i in range(4)
+    ]
+
+    pipeline.run_diarize_pass(tasks, RunOptions(mode="diarize", want_diarize=True), jobs=3)
+
+    assert concurrent["max"] == 1
+    for t in tasks:
+        assert manifest.get(t.content_hash).stages["diarize"].status == "done"

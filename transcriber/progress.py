@@ -163,9 +163,7 @@ class ProgressReporter:
             remaining = st.est_wall - elapsed
             tail = f"{fmt_duration(n)}/{fmt_duration(st.est_wall)} · ~{fmt_duration(remaining)} left"
         st.bar.n = n
-        st.bar.set_description_str(
-            f"[{st.idx}/{st.total}] {st.name} {self._pct(n, st.est_wall):3d}% {tail}"
-        )
+        st.bar.set_description_str(f"[{st.idx}/{st.total}] {st.name} {self._pct(n, st.est_wall):3d}% {tail}")
         st.bar.refresh()
 
     def _tick(self) -> None:

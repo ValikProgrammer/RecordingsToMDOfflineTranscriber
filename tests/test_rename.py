@@ -277,6 +277,34 @@ def test_apply_entry_renames_audio_and_syncs_source_file(tmp_path):
     assert 'Source file: "2026-07-20 — Документы за границу.m4a"' in md
 
 
+def test_apply_entry_audio_follows_collision_suffixed_md(tmp_path):
+    # The out folder already holds the proposed name, so the .md lands on "(2)".
+    # The audio must follow it — a recording named differently from its note
+    # defeats the point of renaming the source audio at all.
+    folder = tmp_path / "out"
+    audio = tmp_path / "audio"
+    old = "2026-07-20 — Dec 6.md"
+    _write(folder / old, _DOC)
+    _write(folder / "2026-07-20 — Taken.md", "existing\n")
+    _write(audio / "Dec 6, 23.57.m4a", "AUDIO")
+
+    entry = {
+        "file": old, "action": "rename",
+        "new_title": "Taken", "new_name": "2026-07-20 — Taken.md",
+        "source_file": "Dec 6, 23.57.m4a",
+        "new_audio_name": "2026-07-20 — Taken.m4a",
+    }
+    result = rename.apply_entry(entry, folder, "pretty", audio, log=lambda *a: None)
+
+    assert result["new_md"] == "2026-07-20 — Taken (2).md"
+    assert result["new_audio"] == "2026-07-20 — Taken (2).m4a"
+    assert (audio / "2026-07-20 — Taken (2).m4a").read_text(encoding="utf-8") == "AUDIO"
+    assert Path(result["new_md"]).stem == Path(result["new_audio"]).stem
+    md = (folder / result["new_md"]).read_text(encoding="utf-8")
+    assert 'Source file: "2026-07-20 — Taken (2).m4a"' in md
+    assert (folder / "2026-07-20 — Taken.md").read_text(encoding="utf-8") == "existing\n"
+
+
 def test_apply_entry_missing_audio_still_renames_md(tmp_path):
     folder = tmp_path / "out"
     audio = tmp_path / "audio"
@@ -320,3 +348,60 @@ def test_update_manifest_syncs_out_path_and_source_name(tmp_path):
     reloaded = Manifest(mpath).get("blake2b:x")
     assert reloaded.out_path == "out/2026-07-20 — Документы за границу.md"
     assert reloaded.source_name == "2026-07-20 — Документы за границу.m4a"
+
+
+# --- CLI folder resolution ----------------------------------------------------
+
+def _apply_plan_spy(monkeypatch):
+    seen = {}
+
+    def fake_apply_plan(plan, folder, pretty_subdir, audio_folder, manifest_path=None, log=print):
+        seen.update(folder=folder, audio_folder=audio_folder, manifest_path=manifest_path)
+        return 0
+
+    monkeypatch.setattr(rename, "apply_plan", fake_apply_plan)
+    return seen
+
+
+def test_apply_folders_default_to_config(tmp_path, monkeypatch, capsys):
+    # Without explicit flags every folder comes from the config, so pointing the
+    # rename pass at a non-default tree doesn't need a throwaway config file.
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        'input_folder = "./rec/GlobalTest"\n'
+        'out_folder = "./run/out"\n'
+        'systems_folder = "./run/systems"\n'
+        'logs_folder = "./run/logs"\n',
+        encoding="utf-8",
+    )
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"files": []}), encoding="utf-8")
+    seen = _apply_plan_spy(monkeypatch)
+
+    rename.main(["--apply", "--config", str(cfg), "--plan", str(plan)])
+
+    assert seen["folder"] == Path("./run/out")
+    assert seen["audio_folder"] == Path("./rec/GlobalTest")
+    assert seen["manifest_path"] == Path("./run/systems/manifest.json")
+
+
+def test_apply_explicit_folder_flags_win_over_config(tmp_path, monkeypatch, capsys):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        'input_folder = "./rec"\nout_folder = "./out"\n'
+        'systems_folder = "./systems"\nlogs_folder = "./logs"\n',
+        encoding="utf-8",
+    )
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"files": []}), encoding="utf-8")
+    seen = _apply_plan_spy(monkeypatch)
+
+    rename.main([
+        "--apply", "--config", str(cfg), "--plan", str(plan),
+        "--out", "./other/out", "--audio-folder", "./other/audio",
+        "--systems-folder", "./other/systems",
+    ])
+
+    assert seen["folder"] == Path("./other/out")
+    assert seen["audio_folder"] == Path("./other/audio")
+    assert seen["manifest_path"] == Path("./other/systems/manifest.json")
