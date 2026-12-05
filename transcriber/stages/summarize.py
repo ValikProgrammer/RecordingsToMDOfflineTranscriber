@@ -13,9 +13,10 @@ from ..models import Decision, KeyTopic, RawDoc, Summary, TopicRef
 
 SYSTEM_PROMPT_TEMPLATE = """You are a bilingual (RU/EN) meeting-note assistant.
 Respond ONLY with a single JSON object, no prose, matching this schema:
-{{"title": str, "summary": str, "topics": [{{"term": str, "ts_hint": "MM:SS"}}],
-"hashtags": [str], "key_topics": [{{"topic": str, "ts_hint": "MM:SS", "note": str}}],
-"decisions": [{{"text": str, "ts_hint": "MM:SS"}}]}}
+{{"title": str, "summary": str, "topics": [{{"term": str, "ts_hint": "HH:MM:SS"}}],
+"hashtags": [str], "key_topics": [{{"topic": str, "ts_hint": "HH:MM:SS", "note": str}}],
+"decisions": [{{"text": str, "ts_hint": "HH:MM:SS"}}]}}
+Every ts_hint must copy a timecode format that appears in the input ("HH:MM:SS" or "MM:SS"); do not invent minutes above 59 in an "MM:SS" field.
 Write summary, topics, hashtags, key_topics, decisions in language code: {language}.
 Write "summary" in a neutral, impersonal voice that names the subjects rather than
 narrating a person's actions. {voice_hint}
@@ -23,6 +24,7 @@ Sentence-count guidance for "summary" (a guideline, NOT a hard rule — the numb
 distinct substantive topics should drive the actual length, don't pad to fit): {sentences}.
 Extract one "topics" entry per distinct subject discussed, in chronological order.
 Do not limit the number of topics — a long recording with many subjects should have many topics. Do not pad with trivial or duplicate topics.
+If you write any mathematics in the summary, use LaTeX and keep ONE consistent delimiter style throughout — do not mix delimiters.
 This is an automatic transcription: nonsense, or the same word/phrase repeated many times in one place, is usually recognition noise rather than real speech — ignore it. Reason logically about the context: if a common word does not fit, it was probably misheard, so interpret what was most likely actually meant. Apply this ONLY to ordinary, everyday words; leave domain-specific or unusual terms alone even if they look wrong — do not try to guess them.
 {long_form_hint}
 """
@@ -44,6 +46,9 @@ MONOLOGUE_VOICE_HINT = (
 LONG_FORM_HINT = (
     "This is a long recording: also fill key_topics and decisions with real content. "
     "If there are no explicit decisions, return an empty list for decisions."
+    "Each key topics/decisions item should start with a capital letter."
+    'Format for each item in Key topics: Topic name (<timecode>): Description '
+    'Format for each item in Decisions: Desicion made (<timecode>) '
 )
 SHORT_FORM_HINT = "This is a short recording: return empty lists for key_topics and decisions."
 
@@ -57,10 +62,12 @@ def select_tier(duration_sec: float, tiers: list[SummaryTier]) -> SummaryTier:
 
 
 def format_transcript_with_timestamps(doc: RawDoc) -> list[str]:
+    from .render import format_timecode
+
+    use_hours = doc.duration_sec >= 3600
     lines = []
     for seg in doc.segments:
-        m, s = divmod(int(seg.start), 60)
-        lines.append(f"[{m:02d}:{s:02d}] {seg.text}")
+        lines.append(f"[{format_timecode(seg.start, use_hours)}] {seg.text}")
     return lines
 
 
@@ -92,16 +99,19 @@ def parse_ts_hint(hint: str, doc: RawDoc) -> float:
     return nearest.start
 
 
-def call_ollama_json(model: str, system_prompt: str, user_prompt: str, log: logging.Logger) -> dict:
+def call_ollama_json(
+    model: str, system_prompt: str, user_prompt: str, log: logging.Logger, num_ctx: int | None = None
+) -> dict:
     import ollama
 
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
+    chat_kwargs = {"options": {"num_ctx": num_ctx}} if num_ctx else {}
     last_error: json.JSONDecodeError | None = None
     for attempt in range(2):
-        response = ollama.chat(model=model, format="json", messages=messages)
+        response = ollama.chat(model=model, format="json", messages=messages, **chat_kwargs)
         content = response["message"]["content"]
         try:
             return json.loads(content)
@@ -125,7 +135,7 @@ def summarize(doc: RawDoc, cfg: Config, log: logging.Logger) -> Summary:
     chunks = chunk_transcript(lines, max_chars)
 
     if len(chunks) <= 1:
-        raw = call_ollama_json(cfg.llm_model, system_prompt, "\n".join(lines), log)
+        raw = call_ollama_json(cfg.llm_model, system_prompt, "\n".join(lines), log, cfg.num_ctx or None)
     else:
         raw = _map_reduce(chunks, cfg, system_prompt, log)
 
@@ -138,7 +148,7 @@ def _map_reduce(chunks: list[list[str]], cfg: Config, system_prompt: str, log: l
     partials = []
     for i, chunk in enumerate(chunks):
         log.info(f"summary map chunk {i + 1}/{len(chunks)}")
-        partials.append(call_ollama_json(cfg.llm_model, system_prompt, "\n".join(chunk), log))
+        partials.append(call_ollama_json(cfg.llm_model, system_prompt, "\n".join(chunk), log, cfg.num_ctx or None))
     reduce_prompt = (
         "Combine these partial summaries (JSON list below) into ONE final JSON object "
         "with the same schema. Keep ALL distinct topics in chronological order; "
@@ -146,7 +156,7 @@ def _map_reduce(chunks: list[list[str]], cfg: Config, system_prompt: str, log: l
         "Do not drop distinct topics or cap their number:\n"
         + json.dumps(partials, ensure_ascii=False)
     )
-    return call_ollama_json(cfg.llm_model, system_prompt, reduce_prompt, log)
+    return call_ollama_json(cfg.llm_model, system_prompt, reduce_prompt, log, cfg.num_ctx or None)
 
 
 def _to_summary(raw: dict, doc: RawDoc, tier: SummaryTier, llm_model: str) -> Summary:

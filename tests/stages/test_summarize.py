@@ -76,8 +76,8 @@ def _install_fake_ollama(monkeypatch, responses):
     fake_module = types.ModuleType("ollama")
     calls = []
 
-    def fake_chat(model, format, messages):
-        calls.append({"model": model, "format": format, "messages": messages})
+    def fake_chat(model, format, messages, options=None):
+        calls.append({"model": model, "format": format, "messages": messages, "options": options})
         content = responses[len(calls) - 1] if len(calls) <= len(responses) else responses[-1]
         return {"message": {"content": content}}
 
@@ -131,8 +131,18 @@ def test_summarize_single_chunk_builds_summary_with_tiers_and_topics(monkeypatch
     assert summary.topics[0].ts == 5.0
     assert summary.hashtags == ["budget", "2026"]
     assert summary.generated is True
-    assert summary.llm_model == "qwen2.5:14b"
+    assert summary.llm_model == "qwen2.5:32b"
     assert len(calls) == 1
+    # num_ctx defaults to 0 → leave Ollama on the model's own default window
+    assert calls[0]["options"] is None
+
+
+def test_summarize_passes_num_ctx_when_set(monkeypatch):
+    response = json.dumps({"title": "T", "summary": "S", "topics": [], "hashtags": []})
+    calls = _install_fake_ollama(monkeypatch, [response])
+    doc = _doc(duration_sec=300.0, segments=[Segment(0.0, 3.0, None, "hi")])
+    summarize(doc, Config(llm_ctx=8192, num_ctx=40000), LOG)
+    assert calls[0]["options"] == {"num_ctx": 40000}
 
 
 def test_summarize_long_transcript_triggers_map_reduce(monkeypatch):
@@ -176,7 +186,7 @@ def test_summarize_selects_voice_hint_by_monologue(monkeypatch):
 
     captured = {}
 
-    def fake_call(model, system_prompt, user_prompt, log):
+    def fake_call(model, system_prompt, user_prompt, log, num_ctx=None):
         captured["prompt"] = system_prompt
         return {"title": "t", "summary": "s", "topics": [], "hashtags": []}
 
