@@ -5,18 +5,43 @@ __pycache__/
 .env
 .DS_Store
 audio/
-out/*.md
-out/pretty/
-out/edited/
 trim_plan.json
-systems/manifest.json
-systems/raw/*.json
-systems/voiceprints/*.json
-logs/*.log
+
+# --- Personal data: never commit ---
+# Pipeline output and state: ignore everything, keep only the .gitkeep files.
+out/**
+systems/**
+logs/**
+!out/
+!systems/
+!systems/raw/
+!systems/voiceprints/
+!logs/
 !out/.gitkeep
 !systems/raw/.gitkeep
 !systems/voiceprints/.gitkeep
 !logs/.gitkeep
+
+# Audio and video in any folder.
+*.m4a
+*.mp3
+*.wav
+*.flac
+*.ogg
+*.opus
+*.aac
+*.wma
+*.aiff
+*.caf
+*.mp4
+*.mov
+*.webm
+*.mkv
+
+# Local recording folders.
+daily_transription/
+daily_transcription/
+recordings/
 prompt.md
 .obsidian
 config.toml
