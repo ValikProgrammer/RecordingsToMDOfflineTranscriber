@@ -12,7 +12,7 @@ import logging
 
 from ..config import Config
 from ..models import RawDoc
-from .summarize import chunk_transcript
+from .summarize import chunk_transcript, llm_num_ctx, ollama_kwargs
 
 SYSTEM_PROMPT = """You rewrite a verbatim speech-to-text transcript into a clean, readable version, in language code: {language}.
 
@@ -37,7 +37,9 @@ def format_transcript_for_pretty(doc: RawDoc) -> list[str]:
     return lines
 
 
-def call_ollama_text(model: str, system_prompt: str, user_prompt: str, log: logging.Logger) -> str:
+def call_ollama_text(
+    model: str, system_prompt: str, user_prompt: str, log: logging.Logger, num_ctx: int | None = None,
+) -> str:
     import ollama
 
     response = ollama.chat(
@@ -46,6 +48,7 @@ def call_ollama_text(model: str, system_prompt: str, user_prompt: str, log: logg
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
+        **ollama_kwargs(num_ctx),
     )
     return response["message"]["content"].strip()
 
@@ -58,6 +61,8 @@ def render_pretty_transcript(doc: RawDoc, cfg: Config, log: logging.Logger) -> s
     for i, chunk in enumerate(chunks):
         if len(chunks) > 1:
             log.info(f"pretty chunk {i + 1}/{len(chunks)}")
-        parts.append(call_ollama_text(cfg.llm_model, system_prompt, "\n".join(chunk), log))
+        parts.append(
+            call_ollama_text(cfg.llm_model, system_prompt, "\n".join(chunk), log, num_ctx=llm_num_ctx(cfg))
+        )
     log.info(f"pretty transcript done ({cfg.llm_model})")
     return "\n\n".join(parts)
