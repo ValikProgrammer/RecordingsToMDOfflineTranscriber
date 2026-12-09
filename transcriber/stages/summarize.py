@@ -92,7 +92,29 @@ def parse_ts_hint(hint: str, doc: RawDoc) -> float:
     return nearest.start
 
 
-def call_ollama_json(model: str, system_prompt: str, user_prompt: str, log: logging.Logger) -> dict:
+def llm_num_ctx(cfg: Config) -> int:
+    """Ollama context window for one call.
+
+    A chunk is ~llm_ctx tokens of input (llm_ctx * 3 chars; Cyrillic needs more
+    tokens per char), and --pretty returns about as many tokens again, so ask
+    Ollama for 4x headroom. Without an explicit num_ctx Ollama falls back to its
+    own default and silently truncates long prompts.
+    """
+    return cfg.llm_ctx * 4
+
+
+def ollama_kwargs(num_ctx: int | None) -> dict:
+    # think=False: Qwen3.x and other reasoning models otherwise think before
+    # every answer, which is much slower and adds nothing for these tasks.
+    kwargs: dict = {"think": False}
+    if num_ctx:
+        kwargs["options"] = {"num_ctx": num_ctx}
+    return kwargs
+
+
+def call_ollama_json(
+    model: str, system_prompt: str, user_prompt: str, log: logging.Logger, num_ctx: int | None = None,
+) -> dict:
     import ollama
 
     messages = [
@@ -101,7 +123,7 @@ def call_ollama_json(model: str, system_prompt: str, user_prompt: str, log: logg
     ]
     last_error: json.JSONDecodeError | None = None
     for attempt in range(2):
-        response = ollama.chat(model=model, format="json", messages=messages)
+        response = ollama.chat(model=model, format="json", messages=messages, **ollama_kwargs(num_ctx))
         content = response["message"]["content"]
         try:
             return json.loads(content)
@@ -125,7 +147,7 @@ def summarize(doc: RawDoc, cfg: Config, log: logging.Logger) -> Summary:
     chunks = chunk_transcript(lines, max_chars)
 
     if len(chunks) <= 1:
-        raw = call_ollama_json(cfg.llm_model, system_prompt, "\n".join(lines), log)
+        raw = call_ollama_json(cfg.llm_model, system_prompt, "\n".join(lines), log, num_ctx=llm_num_ctx(cfg))
     else:
         raw = _map_reduce(chunks, cfg, system_prompt, log)
 
@@ -138,7 +160,9 @@ def _map_reduce(chunks: list[list[str]], cfg: Config, system_prompt: str, log: l
     partials = []
     for i, chunk in enumerate(chunks):
         log.info(f"summary map chunk {i + 1}/{len(chunks)}")
-        partials.append(call_ollama_json(cfg.llm_model, system_prompt, "\n".join(chunk), log))
+        partials.append(
+            call_ollama_json(cfg.llm_model, system_prompt, "\n".join(chunk), log, num_ctx=llm_num_ctx(cfg))
+        )
     reduce_prompt = (
         "Combine these partial summaries (JSON list below) into ONE final JSON object "
         "with the same schema. Keep ALL distinct topics in chronological order; "
@@ -146,7 +170,7 @@ def _map_reduce(chunks: list[list[str]], cfg: Config, system_prompt: str, log: l
         "Do not drop distinct topics or cap their number:\n"
         + json.dumps(partials, ensure_ascii=False)
     )
-    return call_ollama_json(cfg.llm_model, system_prompt, reduce_prompt, log)
+    return call_ollama_json(cfg.llm_model, system_prompt, reduce_prompt, log, num_ctx=llm_num_ctx(cfg))
 
 
 def _to_summary(raw: dict, doc: RawDoc, tier: SummaryTier, llm_model: str) -> Summary:

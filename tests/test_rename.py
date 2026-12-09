@@ -61,7 +61,7 @@ def _install_fake_ollama(monkeypatch, responses):
     fake_module = types.ModuleType("ollama")
     calls = []
 
-    def fake_chat(model, format, messages):
+    def fake_chat(model, format, messages, **kw):
         calls.append({"model": model, "messages": messages})
         content = responses[len(calls) - 1] if len(calls) <= len(responses) else responses[-1]
         return {"message": {"content": content}}

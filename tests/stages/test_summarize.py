@@ -76,7 +76,7 @@ def _install_fake_ollama(monkeypatch, responses):
     fake_module = types.ModuleType("ollama")
     calls = []
 
-    def fake_chat(model, format, messages):
+    def fake_chat(model, format, messages, **kw):
         calls.append({"model": model, "format": format, "messages": messages})
         content = responses[len(calls) - 1] if len(calls) <= len(responses) else responses[-1]
         return {"message": {"content": content}}
@@ -176,7 +176,7 @@ def test_summarize_selects_voice_hint_by_monologue(monkeypatch):
 
     captured = {}
 
-    def fake_call(model, system_prompt, user_prompt, log):
+    def fake_call(model, system_prompt, user_prompt, log, **kw):
         captured["prompt"] = system_prompt
         return {"title": "t", "summary": "s", "topics": [], "hashtags": []}
 
